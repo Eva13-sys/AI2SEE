@@ -1,0 +1,5 @@
+videos/
+index/
+*.mp4
+__pycache__/
+.venv/

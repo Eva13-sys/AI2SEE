@@ -1,0 +1,85 @@
+# AI2SEE Stage 1 - CLIP video retrieval baseline
+
+Semantic search over two silent surveillance clips (V1, V2) using CLIP frame embeddings.
+
+## Setup
+    python -m venv .venv
+    .venv\Scripts\activate          # Windows (Linux/macOS: source .venv/bin/activate)
+    pip install -r requirements.txt
+
+## Run
+Place the clips in `videos/` (named by video ID, e.g. `V1.mp4`; not committed).
+
+    python main.py index  --videos videos --out index
+    python main.py search --index index --queries queries.json --out answers.json
+    python main.py sheet  --index index --answers answers.json --queries queries.json --out contact_sheet.jpg
+
+`search` only loads the saved index (`embeddings.npy`, `frames.json`) and the text encoder,
+so it runs in a separate process without re-indexing.
+
+## Design
+- **Model:** OpenCLIP `ViT-B-32-quickgelu`, weights `openai` (QuickGELU variant is required for the OpenAI weights).
+- **Sampling:** one frame every 0.5 s (60 s clips -> 120 frames each). Actions such as walking,
+  cycling and a bus passing last several seconds, so 0.5 s should not skip them, while the
+  total stays small (240 encodes). Timestamp = frame_index / fps, relative to the MP4 start.
+- **Index:** `index/embeddings.npy` (240 x 512 float32, L2-normalised), `frames.json`
+  (video_id, time_s per row), `thumbs/` (320 px JPEGs used only for the contact sheet), `index_info.json`.
+- **Score:** cosine similarity between the L2-normalised query text embedding and frame embedding
+  (dot product of unit vectors, range -1..1). It is a ranking score, not a probability; values
+  of about 0.2-0.33 are typical for CLIP matches.
+- **Query handling:** leading imperative words ("Find", "Show") are stripped, since CLIP's text
+  encoder was trained on captions. Otherwise the query is used as written.
+- **Answer:** the single highest-scoring frame across both videos (`status: FOUND`).
+
+## Run record
+| Item | Value |
+|---|---|
+| Model / weights | `ViT-B-32-quickgelu` / `openai` (OpenCLIP) |
+| Device | CPU |
+| Videos / frames processed | 2 / 240 |
+| Index size | 500,248 bytes (embeddings + metadata; thumbnails excluded) |
+| Indexing time | 142.61 s (includes model load and thumbnail writing) |
+| Warm query latency | mean 915.88 ms, max 1962.77 ms per query (text encoding + search, CPU) |
+
+## Results
+![contact sheet](contact_sheet.jpg)
+
+| Query | Returned | Score | Verdict |
+|---|---|---|---|
+| Q01 waiting area, rows of benches | V1 @ 47.0 s | 0.2979 | Correct |
+| Q02 large white bus, foreground | V2 @ 18.5 s | 0.3312 | Correct |
+| Q03 bicycle between parked cars | V2 @ 35.5 s | 0.3043 | Correct (small cyclist visible) |
+| Q04 person on pink/red bench by window | V1 @ 18.5 s | 0.2048 | Plausible, low confidence (lowest score; small bench) |
+| Q05 pedestrian walking left after bus and bicycle gone | V2 @ 19.0 s | 0.2451 | **Wrong** - bus still in frame |
+
+## Weak result: Q05
+**Observation:** the query asks for a pedestrian walking left *after* the bus and bicycle are gone.
+The baseline returned V2 @ 19.0 s, a frame with the bus in it and no walking pedestrian.
+
+**Hypothesis:** CLIP embeds each frame as a whole and has no representation of order or negation.
+The words "bus" and "bicycle" pull the query toward frames containing them, and "after ... are gone"
+cannot be expressed by a single-frame embedding.
+
+**Test** (`probe.py`, output in `probe_output.txt`):
+- Full Q05 text -> top frames V2 @ 19.0, 18.5, 21.0, 20.5, 20.0 s. These are the same frames as
+  the plain query "a bus" (V2 @ 18.5, 18.0, 19.0, 20.0, 19.5 s), so the bus words dominate.
+- Q05 without the "after the bus and bicycle are gone" clause -> top frames move to V2 @ 52.0, 51.0, 56.5, 49.0, 56.0 s.
+- - Visual check of `index/thumbs/V2_0051.00.jpg` and `V2_0052.00.jpg`: a single pedestrian in dark
+  clothing is in the foreground, and no bus or bicycle is in the foreground (a small white vehicle is
+  visible far in the background). Between 51 s and 52 s the pedestrian moves toward the
+  right of the image, so this moment matches "pedestrian in the foreground after the bus and
+  bicycle have gone" but not "walking left".
+
+Conclusion: partly supported. Removing the temporal clause moved retrieval away from the bus frames
+and onto a foreground pedestrian, which shows the bus/bicycle words were pulling the match. The
+returned moment still has the wrong walking direction, so CLIP also does not reliably encode
+"left" vs "right". Both order ("after") and direction need logic outside CLIP (event splitting
+for order; for direction, e.g. tracking or checking displacement across consecutive frames).
+## Limitations
+- Single frame per answer; no temporal reasoning, no "no match" handling yet.
+- Small objects (Q04 bench, Q03 cyclist) get weak scores at CLIP's 224 px input.
+- CPU only; warm latency is dominated by text encoding, the 240-row matrix product is negligible.
+
+## Credit
+MEVA dataset (Kitware / IARPA, CC BY 4.0), see `CREDIT.txt`. Code borrowed: OpenCLIP
+(https://github.com/mlfoundations/open_clip) and OpenAI CLIP weights (Radford et al., 2021).

@@ -1,0 +1,17 @@
+{
+  "model": "ViT-B-32-quickgelu",
+  "pretrained": "openai",
+  "device": "cpu",
+  "videos": 2,
+  "sample_every_s": 0.5,
+  "frames_processed": 240,
+  "index_bytes_embeddings_plus_meta": 500248,
+  "indexing_time_s": 142.61
+}
+
+
+{
+  "warm_query_latency_ms_mean": 915.88,
+  "warm_query_latency_ms_max": 1962.77,
+  "device": "cpu"
+}
